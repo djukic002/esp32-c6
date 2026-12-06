@@ -161,6 +161,79 @@ CREATE TABLE sensor_readings (
 
 ---
 
+### Firmware database foundation
+
+From the repository root, apply the migration using a PostgreSQL role that can create tables in the application's schema. Use the host, port, user, and database configured in `backend/.env`.
+
+```powershell
+psql -h localhost -p 5432 -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+```
+
+The script runs in a transaction and can be reapplied to the same schema. It creates firmware tables and indexes and leaves `sensor_readings` intact. The Express server does not apply migrations on startup.
+
+`firmware_versions` stores a unique release label, artifact path or storage key, positive byte size, lowercase hexadecimal SHA-256 digest, optional description, ESP32-C6 target, and creation time. The database validates the digest format. Verifying it against binary contents belongs to the future upload workflow.
+
+`firmware_updates` references the target release and retains the device's prior version as nullable text, so an unregistered or unobserved prior version can be recorded. The backend uses the stable logical ID `esp32-c6` for its single configured device. A partial unique index enforces one `requested` or `in_progress` attempt per device, including concurrent inserts. History is indexed by device and request time, and the release foreign key prevents deleting releases referenced by update history.
+
+The pool-backed [firmware service](backend/services/firmware.service.js) creates and reads releases, creates attempts, records start and completion, and lists device history. An attempt starts as `requested` and moves to `in_progress` when started. `success` requires a start. `failed` and `unknown` may also close a request before it starts. Here, `unknown` is terminal and means the outcome could not be established. Future retry logic should reconcile the device before dispatching another install. Stale transition calls return `null`, and duplicate active requests surface PostgreSQL error `23505` with constraint name `firmware_updates_one_active_per_device`. The service is available for future integration. The existing OTA route continues using its current behavior.
+
+#### Manual verification
+
+1. Create an empty test database and run the same migration twice. Both runs should succeed. These commands assume the same local PostgreSQL settings as the example above.
+
+   ```powershell
+   psql -h localhost -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE esp32_firmware_test"
+   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -c "CREATE TABLE sensor_readings (id integer PRIMARY KEY); INSERT INTO sensor_readings VALUES (42);"
+   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1
+   ```
+
+2. Paste the following into the test database's `psql` session. Expect sensor row `42`, then a `requested` attempt. The duplicate check raises an exception if PostgreSQL accepts a second active attempt.
+
+   ```sql
+   SELECT * FROM sensor_readings;
+   BEGIN;
+   INSERT INTO firmware_versions (version, storage_key, size_bytes, sha256)
+   VALUES ('manual-test', 'test/manual.bin', 1024, repeat('a', 64));
+
+   INSERT INTO firmware_updates (firmware_version_id, previous_version)
+   SELECT id, 'legacy-build' FROM firmware_versions WHERE version = 'manual-test'
+   RETURNING device_id, status, requested_at, started_at, completed_at;
+
+   DO $$
+   DECLARE
+       violated_constraint text;
+   BEGIN
+       INSERT INTO firmware_updates (firmware_version_id)
+       SELECT id FROM firmware_versions WHERE version = 'manual-test';
+       RAISE EXCEPTION 'Expected duplicate active attempt to be rejected';
+   EXCEPTION WHEN unique_violation THEN
+       GET STACKED DIAGNOSTICS violated_constraint = CONSTRAINT_NAME;
+       IF violated_constraint <> 'firmware_updates_one_active_per_device' THEN
+           RAISE;
+       END IF;
+   END;
+   $$;
+
+   UPDATE firmware_updates
+   SET status = 'in_progress', started_at = clock_timestamp()
+   WHERE device_id = 'esp32-c6' AND status = 'requested'
+   RETURNING status, started_at;
+
+   UPDATE firmware_updates
+   SET status = 'success', completed_at = clock_timestamp()
+   WHERE device_id = 'esp32-c6' AND status = 'in_progress'
+   RETURNING status, completed_at;
+
+   INSERT INTO firmware_updates (firmware_version_id)
+   SELECT id FROM firmware_versions WHERE version = 'manual-test'
+   RETURNING status;
+   ROLLBACK;
+   ```
+
+   Expect `in_progress` with a start time, `success` with a completion time, and then a new `requested` attempt. The rollback removes the test release and attempts.
+
 ## 3. Backend
 
 Navigate to:
