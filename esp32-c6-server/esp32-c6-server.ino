@@ -9,6 +9,7 @@
 
 #define FIRMWARE_VERSION "1.0.0"
 
+constexpr int OTA_PROTOCOL = 1;
 WebServer server(80);
 
 void setup() {
@@ -211,6 +212,7 @@ void handleStatus() {
   response["uptime"] = millis() / 1000;
   response["wifiSignal"] = WiFi.RSSI();
   response["firmwareVersion"] = FIRMWARE_VERSION;
+  response["otaProtocol"] = OTA_PROTOCOL;
 
   JsonObject color =
     response["color"].to<JsonObject>();
@@ -240,17 +242,110 @@ void handleStatus() {
   );
 }
 
+bool validOtaUrl(const String& url) {
+  if (!url.startsWith("http://") || url.length() > 384) {
+    return false;
+  }
+  const int pathStart = url.indexOf('/', 7);
+  if (pathStart <= 7) {
+    return false;
+  }
+  for (int i = 7; i < pathStart; i++) {
+    const char c = url[i];
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' &&
+        c != ':' && c != '[' && c != ']') {
+      return false;
+    }
+  }
+  const String prefix = "/api/firmware/releases/";
+  const String suffix = "/download";
+  if (!url.substring(pathStart).startsWith(prefix) || !url.endsWith(suffix)) {
+    return false;
+  }
+  const size_t idStart = pathStart + prefix.length();
+  const size_t idEnd = url.length() - suffix.length();
+  if (idStart >= idEnd || url[idStart] < '1' || url[idStart] > '9') {
+    return false;
+  }
+  for (size_t i = idStart; i < idEnd; i++) {
+    if (url[i] < '0' || url[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+int hexDigit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+bool readOtaParameters(const JsonDocument& body, FirmwareUpdate& request) {
+  request.url = body["url"] | "";
+  request.version = body["version"] | "";
+  const JsonString digest = body["sha256"].as<JsonString>();
+  if (!body["sizeBytes"].is<uint32_t>() || !validOtaUrl(request.url) ||
+      body["url"].as<JsonString>().size() != request.url.length() ||
+      body["version"].as<JsonString>().size() != request.version.length() ||
+      request.version.isEmpty() || request.version.length() > 128 ||
+      digest.size() != 64) {
+    return false;
+  }
+  for (size_t i = 0; i < request.version.length(); i++) {
+    const char c = request.version[i];
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' && c != '+') {
+      return false;
+    }
+  }
+  request.sizeBytes = body["sizeBytes"].as<uint32_t>();
+  if (request.sizeBytes == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < sizeof(request.sha256); i++) {
+    const int high = hexDigit(digest.c_str()[2 * i]);
+    const int low = hexDigit(digest.c_str()[2 * i + 1]);
+    if (high < 0 || low < 0) {
+      return false;
+    }
+    request.sha256[i] = (high << 4) | low;
+  }
+  return true;
+}
+
+void sendOtaResponse(int code, uint32_t attemptId, const char* status) {
+  JsonDocument response;
+  response["otaProtocol"] = OTA_PROTOCOL;
+  response["attemptId"] = attemptId;
+  response["status"] = status;
+  String json;
+  serializeJson(response, json);
+  server.send(code, "application/json", json);
+}
+
 void handleUpdate() {
+  const String payload = server.arg("plain");
+  JsonDocument body;
+  if (payload.isEmpty() || payload.length() > 1024 || deserializeJson(body, payload) ||
+      !body["attemptId"].is<uint32_t>() || body["attemptId"].as<uint32_t>() == 0) {
+    sendOtaResponse(400, 0, "rejected");
+    return;
+  }
+  const uint32_t attemptId = body["attemptId"].as<uint32_t>();
+  FirmwareUpdate request;
+  if (body.size() != 5 || !readOtaParameters(body, request)) {
+    sendOtaResponse(400, attemptId, "rejected");
+    return;
+  }
+  if (!firmwareFitsOtaPartition(request.sizeBytes)) {
+    sendOtaResponse(413, attemptId, "rejected");
+    return;
+  }
 
-  Serial.println("[OTA] Update requested.");
-
-  server.send(
-    200,
-    "text/plain",
-    "OTA update started"
-  );
-
-  delay(100);
-
-  updateFirmware();
+  sendOtaResponse(202, attemptId, "accepted");
+  if (updateFirmware(request)) {
+    Serial.println("[OTA] Image verified and activated. Restarting");
+    delay(100);
+    ESP.restart();
+  }
 }

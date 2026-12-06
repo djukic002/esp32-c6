@@ -46,6 +46,15 @@ async function startFirmwareUpdate(id) {
     return result.rows[0] ?? null;
 }
 
+async function getActiveFirmwareUpdate() {
+    const result = await pool.query(
+        `SELECT id FROM firmware_updates
+         WHERE device_id = $1 AND status IN ('requested', 'in_progress')`,
+        [DEVICE_ID]
+    );
+    return result.rows[0] ?? null;
+}
+
 async function completeFirmwareUpdate(id, status, errorMessage = null) {
     if (!["success", "failed", "unknown"].includes(status)) {
         throw new RangeError("Expected a terminal firmware update status");
@@ -79,6 +88,7 @@ module.exports = {
     listFirmwareVersions,
     getFirmwareVersion,
     createFirmwareUpdate,
+    getActiveFirmwareUpdate,
     startFirmwareUpdate,
     completeFirmwareUpdate,
     listFirmwareUpdates

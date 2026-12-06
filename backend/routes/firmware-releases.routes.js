@@ -7,16 +7,13 @@ const { createFirmwareVersion, listFirmwareVersions, getFirmwareVersion } = requ
 const { validateFirmwareImage } = require("../services/firmware-image");
 
 const router = express.Router();
-const artifactDirectory = path.join(__dirname, "..", "firmware", "releases");
+const { artifactDirectory, getArtifactPath, isFirmwareVersion, isFirmwareVersionId } = require("../services/firmware-artifact");
 const maxFirmwareBytes = Number(process.env.FIRMWARE_MAX_BYTES ?? 0x1e0000);
 const maxReleaseNotesBytes = 4096;
 if (!Number.isInteger(maxFirmwareBytes) || maxFirmwareBytes < 1 || maxFirmwareBytes > 0x7fffffff) {
     throw new Error("FIRMWARE_MAX_BYTES must be a positive PostgreSQL integer");
 }
 
-// SemVer 2.0.0, including prerelease and build metadata.
-const semver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const storageKeyPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.bin$/;
 const parseUpload = multer({
     storage: multer.memoryStorage(),
     limits: {
@@ -55,7 +52,7 @@ async function removeArtifact(filePath, storageKey) {
 router.post("/", readUpload, async (req, res) => {
     const { version, releaseNotes } = req.body;
     if (Object.keys(req.body).some(key => key !== "version" && key !== "releaseNotes") ||
-        typeof version !== "string" || version.length > 128 || version.trim() !== version || !semver.test(version) ||
+        !isFirmwareVersion(version) ||
         (releaseNotes !== undefined && (typeof releaseNotes !== "string" || releaseNotes.includes("\0") ||
             Buffer.byteLength(releaseNotes) > maxReleaseNotesBytes))) {
         return res.status(400).json({ error: "Provide one valid SemVer version (up to 128 characters) and optional releaseNotes text" });
@@ -73,7 +70,7 @@ router.post("/", readUpload, async (req, res) => {
     }
 
     const storageKey = `${randomUUID()}.bin`;
-    const filePath = path.join(artifactDirectory, storageKey);
+    const filePath = getArtifactPath(storageKey);
     const sha256 = createHash("sha256").update(image).digest("hex");
     let artifactCreated = false;
     try {
@@ -133,7 +130,7 @@ router.get("/", async (req, res) => {
 
 router.param("id", async (req, res, next, value) => {
     const id = Number(value);
-    if (!Number.isInteger(id) || id < 1 || id > 0x7fffffff || String(id) !== value) {
+    if (!isFirmwareVersionId(id) || String(id) !== value) {
         return res.status(400).json({ error: "Invalid firmware release ID" });
     }
     try {
@@ -152,11 +149,11 @@ router.get("/:id", (req, res) => res.json(req.firmwareRelease));
 
 router.get("/:id/download", async (req, res, next) => {
     const { id, storage_key: storageKey, size_bytes: sizeBytes } = req.firmwareRelease;
-    if (storageKey.length !== 40 || !storageKeyPattern.test(storageKey)) {
+    const filePath = getArtifactPath(storageKey);
+    if (!filePath) {
         console.error("Invalid firmware storage key for release:", id);
         return res.status(500).json({ error: "Firmware artifact is unavailable" });
     }
-    const filePath = path.join(artifactDirectory, storageKey);
     try {
         const file = await fs.lstat(filePath);
         if (!file.isFile() || file.size !== sizeBytes) {

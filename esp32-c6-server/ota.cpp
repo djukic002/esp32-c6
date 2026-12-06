@@ -1,165 +1,109 @@
 #include "ota.h"
 
-#include <WiFi.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 
-#include "secrets.h"
+namespace {
+constexpr uint32_t IDLE_TIMEOUT_MS = 5000;
+constexpr uint32_t TRANSFER_TIMEOUT_MS = 120000;
 
-bool updateFirmware() {
-
-  Serial.println("[OTA] Starting firmware update...");
-  Serial.print("[OTA] URL: ");
-  Serial.println(FIRMWARE_URL);
-
-  HTTPClient http;
-
-  if (!http.begin(FIRMWARE_URL)) {
-
-    Serial.println("[OTA] Failed to initialize HTTP connection.");
-
+bool writeAndVerify(HTTPClient& http, const FirmwareUpdate& request) {
+  auto* stream = http.getStreamPtr();
+  if (!stream) {
     return false;
   }
 
-  int httpCode = http.GET();
-
-  if (httpCode != HTTP_CODE_OK) {
-
-    Serial.print("[OTA] HTTP error: ");
-    Serial.println(httpCode);
-
-    http.end();
-
-    return false;
-  }
-
-  int contentLength = http.getSize();
-
-  Serial.print("[OTA] Firmware size: ");
-  Serial.print(contentLength);
-  Serial.println(" bytes");
-
-  if (contentLength <= 0) {
-
-    Serial.println("[OTA] Invalid firmware size.");
-
-    http.end();
-
-    return false;
-  }
-
-  if (!Update.begin(contentLength)) {
-
-    Serial.println("[OTA] Not enough space for firmware.");
-
-    Update.printError(Serial);
-
-    http.end();
-
-    return false;
-  }
-
-  WiFiClient* stream = http.getStreamPtr();
-
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
   uint8_t buffer[1024];
+  size_t remaining = request.sizeBytes;
+  const uint32_t started = millis();
+  uint32_t lastProgress = started;
 
-  size_t written = 0;
-  int lastProgress = -1;
-
-  while (http.connected() && written < contentLength) {
-
-    size_t available = stream->available();
-
-    if (available > 0) {
-
-      size_t bytesToRead = min(
-        available,
-        sizeof(buffer)
-      );
-
-      size_t len = stream->readBytes(
-        buffer,
-        bytesToRead
-      );
-
-      if (len > 0) {
-
-        size_t writtenBytes = Update.write(
-          buffer,
-          len
-        );
-
-        if (writtenBytes != len) {
-
-          Serial.println();
-          Serial.println("[OTA] Failed to write firmware data.");
-
-          Update.printError(Serial);
-
-          http.end();
-          Update.end(false);
-
-          return false;
-        }
-
-        written += writtenBytes;
-
-        int progress =
-          (written * 100) / contentLength;
-
-        if (progress >= lastProgress + 10) {
-
-          Serial.print("[OTA] Downloaded: ");
-          Serial.print(progress);
-          Serial.println("%");
-
-          lastProgress = progress;
-        }
+  while (ok && remaining > 0 && millis() - started < TRANSFER_TIMEOUT_MS) {
+    const int available = stream->available();
+    if (available <= 0) {
+      if (!http.connected() || millis() - lastProgress >= IDLE_TIMEOUT_MS) {
+        break;
       }
-
-    } else {
-
       delay(1);
+      continue;
     }
+
+    const size_t count = min(min(static_cast<size_t>(available), sizeof(buffer)), remaining);
+    const int bytesRead = stream->read(buffer, count);
+    if (bytesRead <= 0) {
+      break;
+    }
+    ok = Update.write(buffer, bytesRead) == static_cast<size_t>(bytesRead) &&
+         mbedtls_sha256_update(&sha, buffer, bytesRead) == 0;
+    remaining -= bytesRead;
+    lastProgress = millis();
   }
 
+  uint8_t digest[32];
+  ok = ok && remaining == 0 && mbedtls_sha256_finish(&sha, digest) == 0;
+  mbedtls_sha256_free(&sha);
+
+  if (!ok) {
+    Serial.println("[OTA] Download or flash write failed");
+    return false;
+  }
+  if (memcmp(digest, request.sha256, sizeof(digest)) != 0) {
+    Serial.println("[OTA] SHA-256 mismatch");
+    return false;
+  }
+  return true;
+}
+}
+
+bool firmwareFitsOtaPartition(size_t sizeBytes) {
+  const esp_partition_t* partition = esp_ota_get_next_update_partition(nullptr);
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  return partition && running && partition->address != running->address &&
+         sizeBytes > 0 && sizeBytes <= partition->size;
+}
+
+bool updateFirmware(const FirmwareUpdate& request) {
+  Serial.printf("[OTA] Receiving firmware %s\n", request.version.c_str());
+  HTTPClient http;
+  http.setConnectTimeout(IDLE_TIMEOUT_MS);
+  http.setTimeout(IDLE_TIMEOUT_MS);
+  http.useHTTP10(true);
+  const char* headers[] = {"Content-Encoding", "Transfer-Encoding"};
+  if (!http.begin(request.url)) {
+    Serial.println("[OTA] Could not initialize HTTP connection");
+    return false;
+  }
+  http.collectHeaders(headers, 2);
+
+  const int status = http.GET();
+  const int length = http.getSize();
+  if (status != HTTP_CODE_OK || length <= 0 || static_cast<size_t>(length) != request.sizeBytes ||
+      http.header("Transfer-Encoding").length() || http.header("Content-Encoding").length()) {
+    Serial.println("[OTA] Unexpected download response or content length");
+    http.end();
+    return false;
+  }
+  if (!firmwareFitsOtaPartition(request.sizeBytes) || !Update.begin(request.sizeBytes, U_FLASH)) {
+    Serial.println("[OTA] Could not open the OTA partition for writing");
+    http.end();
+    return false;
+  }
+
+  const bool verified = writeAndVerify(http, request);
   http.end();
-
-  Serial.println();
-
-  if (written != contentLength) {
-
-    Serial.println(
-      "[OTA] Firmware download incomplete."
-    );
-
-    Update.end(false);
-
+  if (!verified) {
+    Update.abort();
     return false;
   }
-
-  if (!Update.end(true)) {
-
-    Serial.println(
-      "[OTA] Failed to commit OTA update."
-    );
-
-    Update.printError(Serial);
-
+  if (!Update.end()) {
+    Serial.println("[OTA] Could not finalize OTA");
+    Update.abort();
     return false;
   }
-
-  Serial.println(
-    "[OTA] OTA update successful!"
-  );
-
-  Serial.println(
-    "[OTA] Restarting ESP32..."
-  );
-
-  delay(100);
-
-  ESP.restart();
-
   return true;
 }

@@ -60,11 +60,4 @@ export class DeviceService {
       `${this.apiUrl}/history`
     );
   }
-
-  updateFirmware() {
-  return this.http.post(
-    `${this.apiUrl}/update`,
-    {}
-  );
-}
 }

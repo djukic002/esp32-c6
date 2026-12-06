@@ -20,12 +20,11 @@ Open `esp32-c6-server/esp32-c6-server.ino`. Install the Arduino ESP32 core and t
 
 Connect the BME280 to 3.3 V and GND with SDA on GPIO6 and SCL on GPIO7. The sketch expects I²C address `0x76`.
 
-Create `esp32-c6-server/secrets.h` with your Wi-Fi details and the backend machine’s LAN address. Upload the initial sketch over USB.
+Create `esp32-c6-server/secrets.h` with your Wi-Fi details. Upload the initial sketch over USB.
 
 ```cpp
 #define WIFI_SSID "YOUR_WIFI"
 #define WIFI_PASSWORD "YOUR_PASSWORD"
-#define FIRMWARE_URL "http://YOUR_PC_IP:3000/api/firmware"
 ```
 
 ## PostgreSQL
@@ -62,6 +61,7 @@ Create `backend/.env` using the device IP printed in Arduino’s Serial Monitor 
 ```dotenv
 PORT=3000
 ESP32_URL=http://ESP32_IP
+OTA_BACKEND_BASE_URL=http://YOUR_PC_IP:3000
 DB_HOST=localhost
 DB_PORT=5432
 DB_NAME=esp32_controller
@@ -89,13 +89,15 @@ Open the dashboard at `http://localhost:4200`. The frontend uses `http://localho
 | `GET /api/firmware/releases` | List releases |
 | `GET /api/firmware/releases/:id` | Get release metadata |
 | `GET /api/firmware/releases/:id/download` | Download a release |
-| `GET /api/firmware` | Download the staged OTA binary |
-| `POST /api/update` | Start OTA |
+| `GET /api/firmware` | Download the legacy staged binary |
+| `POST /api/update` | Request installation of a catalog release by numeric `firmwareVersionId` |
 
 ## Firmware catalog and OTA
 
 For the catalog, export a standalone ESP32-C6 application binary from Arduino IDE. Send it as the multipart field `firmware` with a semantic `version` such as `1.0.0` and optional `releaseNotes`. The backend stores each release separately and records its metadata in PostgreSQL. The default upload limit is **1,966,080 bytes** per Minimal SPIFFS OTA slot. Set `FIRMWARE_MAX_BYTES` in `backend/.env` if the deployed partition size differs. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
 
-For OTA, set `FIRMWARE_VERSION` in the sketch, export the application binary, and stage it as `backend/firmware/firmware.bin`. Click **Update Firmware** on the dashboard. The ESP32 downloads the staged binary and restarts after a successful flash. The dashboard acknowledges the request immediately. After reboot, check the reported version. Catalog releases are managed independently of the staged OTA file.
+Set the sketch's `FIRMWARE_VERSION` to the same SemVer label used for its catalog release. Install the updated sketch once over USB to enable version-specific OTA. Then send JSON such as `{"firmwareVersionId": 1}` to `POST /api/update`. Express gives the device a release URL built from `OTA_BACKEND_BASE_URL`, which must be reachable from the ESP32. The device checks the binary size and SHA-256 before activating the new partition.
+
+HTTP `202` confirms device acknowledgement and returns an attempt ID. Check `GET /api/status` after reboot for the reported version. Acknowledged or ambiguous attempts remain active and block further dispatch pending operator reconciliation. The original staged binary remains available through the legacy download endpoint.
 
 The API is unauthenticated and intended for trusted local networks. Keep credentials and compiled binaries out of Git.
