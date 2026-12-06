@@ -4,11 +4,9 @@ const { createReadStream } = require("node:fs");
 const { lstat } = require("node:fs/promises");
 const { getArtifactPath, isFirmwareVersion, isFirmwareVersionId } = require("../services/firmware-artifact");
 const {
-    getFirmwareVersion, createFirmwareUpdate, getActiveFirmwareUpdate, startFirmwareUpdate, completeFirmwareUpdate
+    getFirmwareVersion, createFirmwareUpdate, getUnresolvedFirmwareUpdate, completeFirmwareUpdate
 } = require("../services/firmware.service");
-
-const OTA_PROTOCOL = 1;
-const DEVICE_TIMEOUT_MS = 5000;
+const { OTA_PROTOCOL, DEVICE_TIMEOUT_MS, verificationTimeoutMs, isBootId, readDeviceStatus } = require("../services/ota-lifecycle");
 
 function getDownloadUrl(id) {
     let base;
@@ -69,9 +67,13 @@ module.exports = esp32Url => {
             if (!release) {
                 return res.status(404).json({ error: "Firmware release not found" });
             }
-            const active = await getActiveFirmwareUpdate();
+            const active = await getUnresolvedFirmwareUpdate();
             if (active) {
-                return res.status(409).json({ error: "An OTA attempt is already active for this device", attemptId: active.id });
+                return res.status(409).json({
+                    error: "An unresolved OTA attempt blocks dispatch",
+                    attemptId: active.id,
+                    status: active.status
+                });
             }
             if (release.target_chip !== "ESP32-C6" || !isFirmwareVersion(release.version) ||
                 !(await artifactMatches(release))) {
@@ -85,29 +87,21 @@ module.exports = esp32Url => {
             // Older firmware accepts a bodyless trigger and ignores release parameters.
             let device;
             try {
-                const status = await fetch(`${esp32Url}/api/status`, {
-                    redirect: "error",
-                    signal: AbortSignal.timeout(DEVICE_TIMEOUT_MS)
-                });
-                if (!status.ok) {
-                    throw new Error("Device status request failed");
-                }
-                device = await status.json();
+                device = await readDeviceStatus(esp32Url);
             } catch {
                 return res.status(502).json({ error: "Could not verify ESP32 OTA capability" });
             }
-            if (device?.otaProtocol !== OTA_PROTOCOL) {
-                return res.status(409).json({ error: "ESP32 requires USB installation of version-specific OTA firmware" });
+            if (device?.otaProtocol !== OTA_PROTOCOL || !isBootId(device.bootId) ||
+                !isFirmwareVersion(device.firmwareVersion)) {
+                return res.status(409).json({ error: "ESP32 requires USB installation of OTA lifecycle firmware" });
             }
 
             attempt = await createFirmwareUpdate({
                 firmwareVersionId,
-                previousVersion: isFirmwareVersion(device.firmwareVersion) ? device.firmwareVersion : null
+                previousVersion: device.firmwareVersion,
+                previousBootId: device.bootId,
+                verificationTimeoutMs
             });
-            // Persist the dispatch boundary first. A lost response must leave the device locked.
-            if (!(await startFirmwareUpdate(attempt.id))) {
-                throw new Error("Could not record OTA dispatch");
-            }
 
             let response;
             let reply;
@@ -117,6 +111,7 @@ module.exports = esp32Url => {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         attemptId: attempt.id,
+                        previousBootId: device.bootId,
                         url,
                         version: release.version,
                         sizeBytes: release.size_bytes,
@@ -133,9 +128,9 @@ module.exports = esp32Url => {
                 if (response.status === 202 && reply.status === "accepted") {
                     return res.status(202).json({ attemptId: attempt.id, firmwareVersionId, status: "in_progress" });
                 }
-                if ([400, 413].includes(response.status) && reply.status === "rejected") {
+                if ([400, 409, 413, 503].includes(response.status) && reply.status === "rejected") {
                     const reason = response.status === 413 ? "Firmware exceeds ESP32 OTA partition capacity" :
-                        "ESP32 rejected the OTA parameters";
+                        "ESP32 rejected the OTA request before flashing";
                     if (!(await completeFirmwareUpdate(attempt.id, "failed", reason))) {
                         throw new Error("Could not record OTA rejection");
                     }
@@ -148,7 +143,8 @@ module.exports = esp32Url => {
                 status: "in_progress"
             });
         } catch (error) {
-            if (error.code === "23505" && error.constraint === "firmware_updates_one_active_per_device") {
+            if (error.code === "23505" && ["firmware_updates_one_active_per_device",
+                "firmware_updates_one_unresolved_per_device"].includes(error.constraint)) {
                 return res.status(409).json({ error: "An OTA attempt is already active for this device" });
             }
             console.error("OTA request failed:", error.code ?? error.name);

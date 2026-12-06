@@ -52,6 +52,7 @@ Exit with `\q` and apply the firmware migration. It can be reapplied and preserv
 
 ```powershell
 psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/002_ota_lifecycle.sql
 ```
 
 ## Backend and frontend
@@ -91,13 +92,15 @@ Open the dashboard at `http://localhost:4200`. The frontend uses `http://localho
 | `GET /api/firmware/releases/:id/download` | Download a release |
 | `GET /api/firmware` | Download the legacy staged binary |
 | `POST /api/update` | Request installation of a catalog release by numeric `firmwareVersionId` |
+| `GET /api/firmware/updates` | List OTA attempts, newest first |
+| `GET /api/firmware/updates/:id` | Get one attempt and its current status |
 
 ## Firmware catalog and OTA
 
 For the catalog, export a standalone ESP32-C6 application binary from Arduino IDE. Send it as the multipart field `firmware` with a semantic `version` such as `1.0.0` and optional `releaseNotes`. The backend stores each release separately and records its metadata in PostgreSQL. The default upload limit is **1,966,080 bytes** per Minimal SPIFFS OTA slot. Set `FIRMWARE_MAX_BYTES` in `backend/.env` if the deployed partition size differs. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
 
-Set the sketch's `FIRMWARE_VERSION` to the same SemVer label used for its catalog release. Install the updated sketch once over USB to enable version-specific OTA. Then send JSON such as `{"firmwareVersionId": 1}` to `POST /api/update`. Express gives the device a release URL built from `OTA_BACKEND_BASE_URL`, which must be reachable from the ESP32. The device checks the binary size and SHA-256 before activating the new partition.
+Set the sketch's `FIRMWARE_VERSION` to the SemVer label used for its catalog release. Install the lifecycle-capable sketch once over USB when upgrading from OTA protocol 1. Use protocol 2 builds for subsequent releases. Send JSON such as `{"firmwareVersionId": 1}` to `POST /api/update`. Express gives the device a release URL built from `OTA_BACKEND_BASE_URL`, which must be reachable from the ESP32.
 
-HTTP `202` confirms device acknowledgement and returns an attempt ID. Check `GET /api/status` after reboot for the reported version. Acknowledged or ambiguous attempts remain active and block further dispatch pending operator reconciliation. The original staged binary remains available through the legacy download endpoint.
+HTTP `202` confirms acknowledgement and returns an attempt ID. Use the history API to follow the result. Express verifies the expected version, a changed boot ID, and matching device attempt evidence. The default verification window is 180 seconds (`OTA_VERIFICATION_TIMEOUT_SECONDS`). An `unknown` attempt with `requires_reconciliation: true` blocks dispatch until an operator verifies the device is idle and releases the database guard. The legacy download endpoint remains available.
 
 The API is unauthenticated and intended for trusted local networks. Keep credentials and compiled binaries out of Git.

@@ -2,6 +2,7 @@
 #define OTA_H
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
 
 struct FirmwareUpdate {
   String url;
@@ -11,6 +12,10 @@ struct FirmwareUpdate {
 };
 
 bool firmwareFitsOtaPartition(size_t sizeBytes);
+void initOtaState();
+const char* otaBootId();
+void addOtaStatus(JsonDocument& response, const char* runningVersion);
+bool rememberFirmwareAttempt(uint32_t attemptId, const FirmwareUpdate& request);
 bool updateFirmware(const FirmwareUpdate& request);
 
 #endif

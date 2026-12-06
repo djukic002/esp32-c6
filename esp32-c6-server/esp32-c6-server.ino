@@ -7,9 +7,9 @@
 #include "ota.h"
 #include "secrets.h"
 
-#define FIRMWARE_VERSION "1.0.0"
+#define FIRMWARE_VERSION "1.0.1"
 
-constexpr int OTA_PROTOCOL = 1;
+constexpr int OTA_PROTOCOL = 2;
 WebServer server(80);
 
 void setup() {
@@ -45,6 +45,7 @@ void setup() {
 
   Serial.print("IP address: ");
   Serial.println(WiFi.localIP());
+  initOtaState();
 
   // RGB endpoints
 
@@ -213,6 +214,7 @@ void handleStatus() {
   response["wifiSignal"] = WiFi.RSSI();
   response["firmwareVersion"] = FIRMWARE_VERSION;
   response["otaProtocol"] = OTA_PROTOCOL;
+  addOtaStatus(response, FIRMWARE_VERSION);
 
   JsonObject color =
     response["color"].to<JsonObject>();
@@ -333,12 +335,21 @@ void handleUpdate() {
   }
   const uint32_t attemptId = body["attemptId"].as<uint32_t>();
   FirmwareUpdate request;
-  if (body.size() != 5 || !readOtaParameters(body, request)) {
+  if (body.size() != 6 || !readOtaParameters(body, request)) {
     sendOtaResponse(400, attemptId, "rejected");
+    return;
+  }
+  const JsonString previousBootId = body["previousBootId"].as<JsonString>();
+  if (previousBootId.size() != 32 || strcmp(previousBootId.c_str(), otaBootId()) != 0) {
+    sendOtaResponse(409, attemptId, "rejected");
     return;
   }
   if (!firmwareFitsOtaPartition(request.sizeBytes)) {
     sendOtaResponse(413, attemptId, "rejected");
+    return;
+  }
+  if (!rememberFirmwareAttempt(attemptId, request)) {
+    sendOtaResponse(503, attemptId, "rejected");
     return;
   }
 

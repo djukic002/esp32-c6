@@ -13,6 +13,8 @@ const statusRoutes = require("./routes/status.routes");
 const historyRoutes = require("./routes/history.routes");
 const firmwareRoutes = require("./routes/firmware.routes");
 const updateRoutes = require("./routes/update.routes");
+const firmwareUpdateHistoryRoutes = require("./routes/firmware-updates.routes");
+const { startOtaMonitor } = require("./services/ota-lifecycle");
 
 const app = express();
 
@@ -32,6 +34,7 @@ app.use("/api/color", colorRoutes(ESP32_URL));
 app.use("/api/status", statusRoutes(ESP32_URL));
 app.use("/api/history", historyRoutes);
 app.use("/api/firmware", firmwareRoutes);
+app.use("/api/firmware/updates", firmwareUpdateHistoryRoutes);
 app.use("/api/update", updateRoutes(ESP32_URL));
 
 
@@ -60,4 +63,5 @@ setInterval(collectSensorData, SENSOR_INTERVAL);
 
 app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    startOtaMonitor(ESP32_URL);
 });
