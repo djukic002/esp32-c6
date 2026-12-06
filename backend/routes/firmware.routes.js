@@ -3,6 +3,8 @@ const path = require("path");
 
 const router = express.Router();
 
+router.use("/releases", require("./firmware-releases.routes"));
+
 router.get("/", (req, res) => {
     const firmwarePath = path.join(
         __dirname,

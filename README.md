@@ -1,156 +1,46 @@
-# ESP32 RGB Controller
+# ESP32-C6 IoT monitoring and firmware management
 
-IoT application for controlling an ESP32-C6 RGB LED and monitoring environmental data from a BME280 sensor.
+Master’s thesis project at the Faculty of Technical Sciences, University of Novi Sad. The platform monitors temperature, humidity, and pressure, controls the onboard RGB LED, and supports OTA firmware updates.
 
-The project consists of:
+- **Device** — ESP32-C6 with Arduino C/C++, an I²C BME280, and an onboard RGB LED.
+- **Backend** — Node.js and Express REST API with PostgreSQL for sensor history and firmware metadata.
+- **Frontend** — Angular dashboard for device status, RGB control, and sensor history.
 
-- **ESP32-C6** firmware
-- **Node.js + Express** backend
-- **PostgreSQL** database
-- **Angular** frontend
+## Arduino IDE
 
-The system supports RGB LED control, real-time device status, temperature/humidity/pressure monitoring, sensor history, and OTA firmware updates.
+Open `esp32-c6-server/esp32-c6-server.ino`. Install the Arduino ESP32 core and the ArduinoJson, Adafruit NeoPixel, and Adafruit BME280 libraries.
 
-## Screenshots
+| Setting | Value |
+| --- | --- |
+| Board | ESP32C6 Dev Module |
+| Flash size | 16 MB |
+| Partition scheme | Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS) |
+| Flash mode and frequency | DIO, 80 MHz |
+| USB CDC On Boot | Enabled |
 
-### Dashboard
-![Dashboard image](dashboard.png)
+Connect the BME280 to 3.3 V and GND with SDA on GPIO6 and SCL on GPIO7. The sketch expects I²C address `0x76`.
 
-### History
-![History image](history.png)
----
-
-## Architecture
-
-```text
-Angular Frontend
-       │
-       ▼
-Node.js / Express API
-       │
-       ├── PostgreSQL
-       │
-       ▼
-   ESP32-C6
-       │
-       ├── RGB LED
-       └── BME280
-```
-
----
-
-## Project Structure
-
-```text
-esp32-custom-server/
-├── backend/
-│   ├── firmware/
-│   │   └── firmware.bin
-│   ├── routes/
-│   ├── services/
-│   ├── db.js
-│   ├── server.js
-│   └── package.json
-│
-├── frontend/
-│
-├── esp32-c6-server/
-│   ├── esp32-c6-server.ino
-│   ├── rgb.h
-│   ├── rgb.cpp
-│   ├── sensor.h
-│   ├── sensor.cpp
-│   ├── ota.h
-│   ├── ota.cpp
-│   └── secrets.h
-│
-└── README.md
-```
-
----
-
-## Hardware
-
-### ESP32-C6
-
-The project uses a **Waveshare ESP32-C6-DEV-KIT-NX (N16)**.
-
-The board has an integrated addressable RGB LED, so no external RGB LED is required.
-
-```text
-RGB LED → GPIO8
-```
-
-### BME280
-
-The BME280 is connected using I²C:
-
-```text
-BME280    ESP32-C6
-------------------
-VCC   →   3V3
-GND   →   GND
-SCL   →   GPIO7
-SDA   →   GPIO6
-CSB   →   not connected
-SDO   →   not connected
-```
-
----
-
-## Requirements
-
-- ESP32-C6 development board
-- BME280 sensor
-- Arduino IDE
-- Node.js
-- Angular CLI
-- PostgreSQL
-
----
-
-## 1. ESP32 Firmware
-
-Open:
-
-```text
-esp32-c6-server/esp32-c6-server.ino
-```
-
-Create `secrets.h` in the same directory:
+Create `esp32-c6-server/secrets.h` with your Wi-Fi details and the backend machine’s LAN address. Upload the initial sketch over USB.
 
 ```cpp
-#ifndef SECRETS_H
-#define SECRETS_H
-
 #define WIFI_SSID "YOUR_WIFI"
 #define WIFI_PASSWORD "YOUR_PASSWORD"
-
 #define FIRMWARE_URL "http://YOUR_PC_IP:3000/api/firmware"
-
-#endif
 ```
 
-Replace the Wi-Fi credentials and the PC IP address.
+## PostgreSQL
 
-The IP address can change depending on your network configuration, so update `FIRMWARE_URL` if the computer running the backend receives a different local IP.
+Run these commands from the repository root. For an existing installation, use its database name and keep its sensor table.
 
-Upload the firmware to the ESP32-C6 using Arduino IDE.
-
----
-
-## 2. PostgreSQL
-
-Create a database:
-
-```sql
-CREATE DATABASE esp32_controller;
+```powershell
+psql -U postgres -d postgres -c "CREATE DATABASE esp32_controller;"
+psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1
 ```
 
-Create the sensor table:
+In the second session, create the sensor table if needed.
 
 ```sql
-CREATE TABLE sensor_readings (
+CREATE TABLE IF NOT EXISTS sensor_readings (
     id SERIAL PRIMARY KEY,
     timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     temperature DOUBLE PRECISION NOT NULL,
@@ -159,98 +49,17 @@ CREATE TABLE sensor_readings (
 );
 ```
 
----
-
-### Firmware database foundation
-
-From the repository root, apply the migration using a PostgreSQL role that can create tables in the application's schema. Use the host, port, user, and database configured in `backend/.env`.
+Exit with `\q` and apply the firmware migration. It can be reapplied and preserves existing sensor data.
 
 ```powershell
-psql -h localhost -p 5432 -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
 ```
 
-The script runs in a transaction and can be reapplied to the same schema. It creates firmware tables and indexes and leaves `sensor_readings` intact. The Express server does not apply migrations on startup.
+## Backend and frontend
 
-`firmware_versions` stores a unique release label, artifact path or storage key, positive byte size, lowercase hexadecimal SHA-256 digest, optional description, ESP32-C6 target, and creation time. The database validates the digest format. Verifying it against binary contents belongs to the future upload workflow.
+Create `backend/.env` using the device IP printed in Arduino’s Serial Monitor and your PostgreSQL connection settings.
 
-`firmware_updates` references the target release and retains the device's prior version as nullable text, so an unregistered or unobserved prior version can be recorded. The backend uses the stable logical ID `esp32-c6` for its single configured device. A partial unique index enforces one `requested` or `in_progress` attempt per device, including concurrent inserts. History is indexed by device and request time, and the release foreign key prevents deleting releases referenced by update history.
-
-The pool-backed [firmware service](backend/services/firmware.service.js) creates and reads releases, creates attempts, records start and completion, and lists device history. An attempt starts as `requested` and moves to `in_progress` when started. `success` requires a start. `failed` and `unknown` may also close a request before it starts. Here, `unknown` is terminal and means the outcome could not be established. Future retry logic should reconcile the device before dispatching another install. Stale transition calls return `null`, and duplicate active requests surface PostgreSQL error `23505` with constraint name `firmware_updates_one_active_per_device`. The service is available for future integration. The existing OTA route continues using its current behavior.
-
-#### Manual verification
-
-1. Create an empty test database and run the same migration twice. Both runs should succeed. These commands assume the same local PostgreSQL settings as the example above.
-
-   ```powershell
-   psql -h localhost -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE esp32_firmware_test"
-   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -c "CREATE TABLE sensor_readings (id integer PRIMARY KEY); INSERT INTO sensor_readings VALUES (42);"
-   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
-   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
-   psql -h localhost -p 5432 -U postgres -d esp32_firmware_test -v ON_ERROR_STOP=1
-   ```
-
-2. Paste the following into the test database's `psql` session. Expect sensor row `42`, then a `requested` attempt. The duplicate check raises an exception if PostgreSQL accepts a second active attempt.
-
-   ```sql
-   SELECT * FROM sensor_readings;
-   BEGIN;
-   INSERT INTO firmware_versions (version, storage_key, size_bytes, sha256)
-   VALUES ('manual-test', 'test/manual.bin', 1024, repeat('a', 64));
-
-   INSERT INTO firmware_updates (firmware_version_id, previous_version)
-   SELECT id, 'legacy-build' FROM firmware_versions WHERE version = 'manual-test'
-   RETURNING device_id, status, requested_at, started_at, completed_at;
-
-   DO $$
-   DECLARE
-       violated_constraint text;
-   BEGIN
-       INSERT INTO firmware_updates (firmware_version_id)
-       SELECT id FROM firmware_versions WHERE version = 'manual-test';
-       RAISE EXCEPTION 'Expected duplicate active attempt to be rejected';
-   EXCEPTION WHEN unique_violation THEN
-       GET STACKED DIAGNOSTICS violated_constraint = CONSTRAINT_NAME;
-       IF violated_constraint <> 'firmware_updates_one_active_per_device' THEN
-           RAISE;
-       END IF;
-   END;
-   $$;
-
-   UPDATE firmware_updates
-   SET status = 'in_progress', started_at = clock_timestamp()
-   WHERE device_id = 'esp32-c6' AND status = 'requested'
-   RETURNING status, started_at;
-
-   UPDATE firmware_updates
-   SET status = 'success', completed_at = clock_timestamp()
-   WHERE device_id = 'esp32-c6' AND status = 'in_progress'
-   RETURNING status, completed_at;
-
-   INSERT INTO firmware_updates (firmware_version_id)
-   SELECT id FROM firmware_versions WHERE version = 'manual-test'
-   RETURNING status;
-   ROLLBACK;
-   ```
-
-   Expect `in_progress` with a start time, `success` with a completion time, and then a new `requested` attempt. The rollback removes the test release and attempts.
-
-## 3. Backend
-
-Navigate to:
-
-```text
-backend/
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Create `.env`:
-
-```env
+```dotenv
 PORT=3000
 ESP32_URL=http://ESP32_IP
 DB_HOST=localhost
@@ -260,134 +69,33 @@ DB_USER=postgres
 DB_PASSWORD=YOUR_PASSWORD
 ```
 
-Replace `ESP32_IP` with the current IP address of the ESP32.
+Run the two applications in separate terminals from the repository root.
 
-The ESP32 IP can change if your router uses DHCP.
+| Application | Commands |
+| --- | --- |
+| Backend | `cd backend`, `npm ci`, `node server.js` |
+| Frontend | `cd frontend/esp32-rgb-ui`, `npm ci`, `npm start` |
 
-Start the backend:
+Open the dashboard at `http://localhost:4200`. The frontend uses `http://localhost:3000/api`.
 
-```bash
-node server.js
-```
+## API overview
 
-The API will be available at:
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/status` | Device status, sensor readings, and reported firmware version |
+| `POST /api/color` | Set RGB values |
+| `GET /api/history` | Recent sensor readings |
+| `POST /api/firmware/releases` | Upload a release |
+| `GET /api/firmware/releases` | List releases |
+| `GET /api/firmware/releases/:id` | Get release metadata |
+| `GET /api/firmware/releases/:id/download` | Download a release |
+| `GET /api/firmware` | Download the staged OTA binary |
+| `POST /api/update` | Start OTA |
 
-```text
-http://localhost:3000
-```
+## Firmware catalog and OTA
 
----
+For the catalog, export a standalone ESP32-C6 application binary from Arduino IDE. Send it as the multipart field `firmware` with a semantic `version` such as `1.0.0` and optional `releaseNotes`. The backend stores each release separately and records its metadata in PostgreSQL. The default upload limit is **1,966,080 bytes** per Minimal SPIFFS OTA slot. Set `FIRMWARE_MAX_BYTES` in `backend/.env` if the deployed partition size differs. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
 
-## 4. Frontend
+For OTA, set `FIRMWARE_VERSION` in the sketch, export the application binary, and stage it as `backend/firmware/firmware.bin`. Click **Update Firmware** on the dashboard. The ESP32 downloads the staged binary and restarts after a successful flash. The dashboard acknowledges the request immediately. After reboot, check the reported version. Catalog releases are managed independently of the staged OTA file.
 
-Navigate to:
-
-```text
-frontend/
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Start Angular:
-
-```bash
-ng serve
-```
-
-Open:
-
-```text
-http://localhost:4200
-```
-
----
-
-## API
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/color` | Set RGB color |
-| `GET` | `/api/status` | Get device status |
-| `GET` | `/api/history` | Get sensor history |
-| `GET` | `/api/firmware` | Download firmware |
-| `POST` | `/api/update` | Start OTA update |
-
----
-
-## OTA Firmware Updates
-
-Firmware updates are performed through the backend:
-
-```text
-Angular
-   ↓
-POST /api/update
-   ↓
-Node.js Backend
-   ↓
-POST /api/update
-   ↓
-ESP32
-   ↓
-Downloads firmware from
-/api/firmware
-   ↓
-Installs update
-   ↓
-Restarts
-```
-
-The current firmware version is displayed on the dashboard.
-
-To release a new firmware version:
-
-1. Change `FIRMWARE_VERSION` in the ESP32 firmware.
-2. Compile the firmware.
-3. Place the generated `.bin` file in:
-
-```text
-backend/firmware/firmware.bin
-```
-
-4. Start the backend.
-5. Use **Update Firmware** from the dashboard.
-
----
-
-## Running the Full System
-
-Start the following components:
-
-### PostgreSQL
-
-Make sure the database is running.
-
-### Backend
-
-```bash
-cd backend
-node server.js
-```
-
-### Angular
-
-```bash
-cd frontend
-ng serve
-```
-
-### ESP32
-
-Power the ESP32 and make sure it is connected to the configured Wi-Fi network.
-
-Then open:
-
-```text
-http://localhost:4200
-```
-
-The dashboard can be used to control the RGB LED, view the current device status, monitor sensor data, view historical measurements, and update the firmware.
+The API is unauthenticated and intended for trusted local networks. Keep credentials and compiled binaries out of Git.

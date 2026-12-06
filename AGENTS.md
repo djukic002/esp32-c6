@@ -6,4 +6,8 @@
 - For API changes, check the Angular service, Express route, and device handler together. Preserve existing monitoring and LED behavior and document any approved contract changes.
 - Treat OTA acknowledgement, flash completion, and verified boot as distinct events. For OTA changes, verify success and relevant failure paths on the target board and record any untested scenarios.
 - Base documentation on source and verified behavior. Keep local `secrets.h`, `.env`, credentials, and generated firmware images out of commits.
+- Keep README.md concise and focused on setup and usage.
+- Provide manual testing instructions in the final response. Keep them out of README.md.
+- Introduce automated tests only when explicitly requested.
+- Avoid unnecessary complexity and documentation expansion.
 - Commit or push only with explicit approval.

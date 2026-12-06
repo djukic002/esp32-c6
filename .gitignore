@@ -88,3 +88,4 @@ arduino_cache_*/
 .vscode/
 
 secrets.h
+backend/firmware/releases/
