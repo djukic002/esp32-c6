@@ -1,17 +1,12 @@
 const express = require("express");
+const { getDeviceStatus } = require("../services/device.service");
 
 module.exports = function (esp32Url) {
     const router = express.Router();
 
     router.get("/", async (req, res) => {
         try {
-            const response = await fetch(`${esp32Url}/api/status`);
-
-            if (!response.ok) {
-                throw new Error("ESP32 returned an error");
-            }
-
-            const data = await response.json();
+            const data = await getDeviceStatus(esp32Url);
 
             res.json({
                 ...data,

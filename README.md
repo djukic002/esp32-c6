@@ -20,7 +20,7 @@ Open `esp32-c6-server/esp32-c6-server.ino`. Install the Arduino ESP32 core and t
 
 Connect the BME280 to 3.3 V and GND with SDA on GPIO6 and SCL on GPIO7. The sketch expects I²C address `0x76`.
 
-Create `esp32-c6-server/secrets.h` with your Wi-Fi details. Upload the initial sketch over USB.
+Create `esp32-c6-server/secrets.h` with your Wi-Fi details. Install the updated sketch over USB once to bootstrap OTA protocol 2.
 
 ```cpp
 #define WIFI_SSID "YOUR_WIFI"
@@ -48,10 +48,11 @@ CREATE TABLE IF NOT EXISTS sensor_readings (
 );
 ```
 
-Exit with `\q` and apply the firmware migration. It can be reapplied and preserves existing sensor data.
+Exit with `\q` and apply the firmware migrations in order. If `001` is already applied, run only `002` before starting the updated backend.
 
 ```powershell
 psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/001_firmware_management.sql
+psql -U postgres -d esp32_controller -v ON_ERROR_STOP=1 -f backend/sql/002_simplified_ota_lifecycle.sql
 ```
 
 ## Backend and frontend
@@ -82,13 +83,15 @@ Open the dashboard at `http://localhost:4200`. The frontend uses `http://localho
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/status` | Device status, sensor readings, and reported firmware version |
+| `GET /api/status` | Device status, sensor readings, compiled firmware version, and latest OTA report |
 | `POST /api/color` | Set RGB values |
 | `GET /api/history` | Recent sensor readings |
 | `POST /api/firmware/releases` | Upload a release |
 | `GET /api/firmware/releases` | List releases |
 | `GET /api/firmware/releases/:id` | Get release metadata |
 | `GET /api/firmware/releases/:id/download` | Download a release |
+| `GET /api/firmware/updates` | List OTA attempts, newest first |
+| `GET /api/firmware/updates/:id` | Get the result and timestamps for an OTA attempt |
 | `GET /api/firmware` | Download the legacy staged binary |
 | `POST /api/update` | Request installation of a catalog release by numeric `firmwareVersionId` |
 
@@ -96,8 +99,10 @@ Open the dashboard at `http://localhost:4200`. The frontend uses `http://localho
 
 For the catalog, export a standalone ESP32-C6 application binary from Arduino IDE. Send it as the multipart field `firmware` with a semantic `version` such as `1.0.0` and optional `releaseNotes`. The backend stores each release separately and records its metadata in PostgreSQL. The default upload limit is **1,966,080 bytes** per Minimal SPIFFS OTA slot. Set `FIRMWARE_MAX_BYTES` in `backend/.env` if the deployed partition size differs. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
 
-Set the sketch's `FIRMWARE_VERSION` to the same SemVer label used for its catalog release. Install the updated sketch once over USB to enable version-specific OTA. Then send JSON such as `{"firmwareVersionId": 1}` to `POST /api/update`. Express gives the device a release URL built from `OTA_BACKEND_BASE_URL`, which must be reachable from the ESP32. The device checks the binary size and SHA-256 before activating the new partition.
+Set the sketch's `FIRMWARE_VERSION` to the same SemVer label used for its catalog release. To install a different version, send JSON such as `{"firmwareVersionId": 1}` to `POST /api/update`. Express gives the device a release URL built from `OTA_BACKEND_BASE_URL`, which must be reachable from the ESP32. The device checks the binary size and SHA-256 before activating the new partition.
 
-HTTP `202` confirms device acknowledgement and returns an attempt ID. Check `GET /api/status` after reboot for the reported version. Acknowledged or ambiguous attempts remain active and block further dispatch pending operator reconciliation. The original staged binary remains available through the legacy download endpoint.
+HTTP `202` acknowledges the request and returns an attempt ID. The backend uses its 60-second sensor poll to confirm the outcome against the latest device report. An unresolved attempt becomes `unknown` on the first poll at or after the 180-second deadline, including when the ESP32 is offline. The history endpoints report `in_progress`, `success`, `failed`, or `unknown`. The original staged binary remains available through the legacy download endpoint.
 
-The API is unauthenticated and intended for trusted local networks. Keep credentials and compiled binaries out of Git.
+Protocol 2 status includes `otaReady` and an `ota` report with `attemptId`, `targetVersion`, and `outcome` (`pending`, `success`, or `failed`). The report is `null` until the device has a persisted attempt.
+
+The API uses unauthenticated HTTP and is intended for a trusted local network. SHA-256 checks the downloaded bytes against the catalog digest. Keep credentials and compiled binaries out of Git.

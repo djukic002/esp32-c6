@@ -4,15 +4,16 @@
 
 - The ESP32-C6 reads BME280 measurements and controls the onboard RGB LED. Express proxies device commands and stores sensor readings in PostgreSQL. Angular displays live status and sensor history.
 - The firmware catalog API accepts standalone ESP32-C6 application binaries, stores versioned files locally, and records metadata in PostgreSQL. It provides release listing, metadata, and download endpoints.
-- The OTA API verifies a selected artifact and creates a PostgreSQL attempt before asking the ESP32 to pull it over HTTP. The device checks available partition space, exact size, and SHA-256 before activation.
-- An acknowledgement leaves the attempt active. Ambiguous delivery also preserves the active guard. The device reports its build version after boot, and the legacy staged download remains available.
+- The OTA API checks the catalog entry, artifact existence and size, and device readiness before recording an `in_progress` attempt and triggering an HTTP pull. The device checks partition capacity, exact size, and SHA-256 before activation.
+- OTA protocol 2 requires a USB bootstrap. The device persists its latest attempt in Preferences and reports it through `GET /api/status` with the compiled firmware version. The existing 60-second sensor poll also reconciles OTA attempts. Matching flash success and the expected running version confirm `success`. Explicit rejection or a matching device failure records `failed`. Unresolved attempts become `unknown` at the first poll after the 180-second deadline, even while the board is offline.
+- PostgreSQL permits one active attempt per device. The update history endpoints expose all four statuses and attempt metadata. The legacy staged download remains available.
 
 ## Planned improvements
 
 1. Add Angular firmware upload and release selection. Show available releases, the reported installed version, and compatibility information.
-2. Verify the expected version and device health after reboot, reconcile interrupted or ambiguous attempts, and expose OTA history.
+2. Verify protocol 2 on the target board, including reboot confirmation, corrupt or interrupted downloads, power loss, NVS write failures, and partition recovery.
 3. Compare backend-triggered pull, device polling, and direct upload on the target hardware. Measure update time, service interruption, and recovery. Discuss the results before changing the delivery mechanism.
-4. Define the deployment scope and trust model, including access control, artifact signing, credential provisioning, and release retention.
+4. Evaluate access control, artifact signing, credential provisioning, and release retention for any deployment beyond the prototype.
 
 ## Technical decisions
 
@@ -20,4 +21,5 @@
 - Require an explicit catalog ID and device protocol support before dispatch. The former dashboard update button was removed pending release selection.
 - Keep binary artifacts on the backend filesystem and firmware metadata in PostgreSQL. Back up both together.
 - Default the upload limit to the Minimal SPIFFS OTA slot size of **1,966,080 bytes**. Confirm the deployed layout, rollback behavior, and recovery procedure on hardware. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
-- Keep the unauthenticated API on a trusted local network. Treat an update request acknowledgement and a verified boot as separate events.
+- Keep the unauthenticated HTTP API on a trusted local network. The digest verifies integrity against the catalog. The prototype relies on the local network and catalog for trust.
+- Reconciliation uses the latest device report only. A power interruption, a missed report, or a version mismatch can leave the result unknown. Terminal history stays fixed and the backend never retries automatically. Confirmation covers the reported running version. Board health and rollback behavior require separate hardware verification.

@@ -3,10 +3,9 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 
-const {
-    getSensorData,
-    saveSensorReading
-} = require("./services/sensor.service");
+const { getDeviceStatus } = require("./services/device.service");
+const { saveSensorReading } = require("./services/sensor.service");
+const { reconcileFirmwareUpdate } = require("./services/ota.service");
 
 const colorRoutes = require("./routes/color.routes");
 const statusRoutes = require("./routes/status.routes");
@@ -35,18 +34,46 @@ app.use("/api/firmware", firmwareRoutes);
 app.use("/api/update", updateRoutes(ESP32_URL));
 
 
-async function collectSensorData() {
+let polling = false;
+
+async function pollDevice() {
+    if (polling) {
+        return;
+    }
+    polling = true;
     try {
-        const sensor = await getSensorData(ESP32_URL);
+        let device;
+        try {
+            device = await getDeviceStatus(ESP32_URL);
+        } catch (error) {
+            console.error("Failed to fetch ESP32 status:", error.message);
+        }
 
+        try {
+            await reconcileFirmwareUpdate(device);
+        } catch (error) {
+            console.error("Failed to reconcile firmware update:", error.message);
+        }
+
+        if (device) {
+            await collectSensorData(device.sensor);
+        }
+    } finally {
+        polling = false;
+    }
+}
+
+async function collectSensorData(sensor) {
+    try {
+        if (!sensor) {
+            throw new Error("ESP32 response does not contain sensor data");
+        }
         const reading = await saveSensorReading(sensor);
-
         console.log(
             `Sensor reading saved: ${reading.temperature} °C, ` +
             `${reading.humidity} %, ` +
             `${reading.pressure} hPa`
         );
-
     } catch (error) {
         console.error("Failed to collect sensor data:", error.message);
     }
@@ -54,9 +81,8 @@ async function collectSensorData() {
 
 const SENSOR_INTERVAL = 60 * 1000;
 
-collectSensorData();
-
-setInterval(collectSensorData, SENSOR_INTERVAL);
+pollDevice();
+setInterval(pollDevice, SENSOR_INTERVAL);
 
 app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);

@@ -1,6 +1,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 
 #include "rgb.h"
 #include "sensor.h"
@@ -9,12 +10,29 @@
 
 #define FIRMWARE_VERSION "1.0.0"
 
-constexpr int OTA_PROTOCOL = 1;
+constexpr int OTA_PROTOCOL = 2;
+constexpr size_t MAX_VERSION_LENGTH = 128;
+
+struct OtaAttempt {
+  uint32_t id;
+  char targetVersion[MAX_VERSION_LENGTH + 1];
+  char outcome[8];
+};
+
 WebServer server(80);
+Preferences otaPreferences;
+bool otaStorageReady = false;
+OtaAttempt latestOtaAttempt{};
 
 void setup() {
 
   Serial.begin(115200);
+
+  otaStorageReady = otaPreferences.begin("firmware-ota");
+  if (otaStorageReady && otaPreferences.isKey("attempt") &&
+      otaPreferences.getBytes("attempt", &latestOtaAttempt, sizeof(latestOtaAttempt)) != sizeof(latestOtaAttempt)) {
+    latestOtaAttempt = {};
+  }
 
   initRgb();
 
@@ -213,6 +231,14 @@ void handleStatus() {
   response["wifiSignal"] = WiFi.RSSI();
   response["firmwareVersion"] = FIRMWARE_VERSION;
   response["otaProtocol"] = OTA_PROTOCOL;
+  response["otaReady"] = otaStorageReady && firmwareFitsOtaPartition(1);
+  response["ota"] = nullptr;
+  if (latestOtaAttempt.id != 0) {
+    JsonObject ota = response["ota"].to<JsonObject>();
+    ota["attemptId"] = latestOtaAttempt.id;
+    ota["targetVersion"] = latestOtaAttempt.targetVersion;
+    ota["outcome"] = latestOtaAttempt.outcome;
+  }
 
   JsonObject color =
     response["color"].to<JsonObject>();
@@ -243,36 +269,8 @@ void handleStatus() {
 }
 
 bool validOtaUrl(const String& url) {
-  if (!url.startsWith("http://") || url.length() > 384) {
-    return false;
-  }
-  const int pathStart = url.indexOf('/', 7);
-  if (pathStart <= 7) {
-    return false;
-  }
-  for (int i = 7; i < pathStart; i++) {
-    const char c = url[i];
-    if (!isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' &&
-        c != ':' && c != '[' && c != ']') {
-      return false;
-    }
-  }
-  const String prefix = "/api/firmware/releases/";
-  const String suffix = "/download";
-  if (!url.substring(pathStart).startsWith(prefix) || !url.endsWith(suffix)) {
-    return false;
-  }
-  const size_t idStart = pathStart + prefix.length();
-  const size_t idEnd = url.length() - suffix.length();
-  if (idStart >= idEnd || url[idStart] < '1' || url[idStart] > '9') {
-    return false;
-  }
-  for (size_t i = idStart; i < idEnd; i++) {
-    if (url[i] < '0' || url[i] > '9') {
-      return false;
-    }
-  }
-  return true;
+  return url.startsWith("http://") && url.length() <= 384 &&
+         url.indexOf('/', 7) > 7 && !strpbrk(url.c_str(), " \t\r\n");
 }
 
 int hexDigit(char c) {
@@ -288,7 +286,7 @@ bool readOtaParameters(const JsonDocument& body, FirmwareUpdate& request) {
   if (!body["sizeBytes"].is<uint32_t>() || !validOtaUrl(request.url) ||
       body["url"].as<JsonString>().size() != request.url.length() ||
       body["version"].as<JsonString>().size() != request.version.length() ||
-      request.version.isEmpty() || request.version.length() > 128 ||
+      request.version.isEmpty() || request.version.length() > MAX_VERSION_LENGTH ||
       digest.size() != 64) {
     return false;
   }
@@ -323,17 +321,27 @@ void sendOtaResponse(int code, uint32_t attemptId, const char* status) {
   server.send(code, "application/json", json);
 }
 
+bool saveOtaAttempt(const OtaAttempt& attempt) {
+  if (!otaStorageReady ||
+      otaPreferences.putBytes("attempt", &attempt, sizeof(attempt)) != sizeof(attempt)) {
+    Serial.println("[OTA] Could not persist OTA attempt");
+    return false;
+  }
+  latestOtaAttempt = attempt;
+  return true;
+}
+
 void handleUpdate() {
   const String payload = server.arg("plain");
   JsonDocument body;
   if (payload.isEmpty() || payload.length() > 1024 || deserializeJson(body, payload) ||
-      !body["attemptId"].is<uint32_t>() || body["attemptId"].as<uint32_t>() == 0) {
+      !body["attemptId"].is<int32_t>() || body["attemptId"].as<int32_t>() <= 0) {
     sendOtaResponse(400, 0, "rejected");
     return;
   }
   const uint32_t attemptId = body["attemptId"].as<uint32_t>();
   FirmwareUpdate request;
-  if (body.size() != 5 || !readOtaParameters(body, request)) {
+  if (!readOtaParameters(body, request) || request.version == FIRMWARE_VERSION) {
     sendOtaResponse(400, attemptId, "rejected");
     return;
   }
@@ -342,8 +350,17 @@ void handleUpdate() {
     return;
   }
 
+  OtaAttempt attempt{attemptId, "", "pending"};
+  request.version.toCharArray(attempt.targetVersion, sizeof(attempt.targetVersion));
+  if (!saveOtaAttempt(attempt)) {
+    sendOtaResponse(503, attemptId, "rejected");
+    return;
+  }
+
   sendOtaResponse(202, attemptId, "accepted");
-  if (updateFirmware(request)) {
+  const bool flashed = updateFirmware(request);
+  strcpy(attempt.outcome, flashed ? "success" : "failed");
+  if (saveOtaAttempt(attempt) && flashed) {
     Serial.println("[OTA] Image verified and activated. Restarting");
     delay(100);
     ESP.restart();

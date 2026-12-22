@@ -1,21 +1,5 @@
 const pool = require("../db");
 
-async function getSensorData(esp32Url) {
-    const response = await fetch(`${esp32Url}/api/status`);
-
-    if (!response.ok) {
-        throw new Error("ESP32 returned an error");
-    }
-
-    const data = await response.json();
-
-    if (!data.sensor) {
-        throw new Error("ESP32 response does not contain sensor data");
-    }
-
-    return data.sensor;
-}
-
 async function saveSensorReading(sensor) {
     const { temperature, humidity, pressure } = sensor;
 
@@ -41,6 +25,5 @@ async function saveSensorReading(sensor) {
 }
 
 module.exports = {
-    getSensorData,
     saveSensorReading
 };

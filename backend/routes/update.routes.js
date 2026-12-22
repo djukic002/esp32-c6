@@ -1,14 +1,11 @@
 const express = require("express");
-const { createHash } = require("node:crypto");
-const { createReadStream } = require("node:fs");
 const { lstat } = require("node:fs/promises");
+const { DEVICE_TIMEOUT_MS, getDeviceStatus } = require("../services/device.service");
 const { getArtifactPath, isFirmwareVersion, isFirmwareVersionId } = require("../services/firmware-artifact");
 const {
-    getFirmwareVersion, createFirmwareUpdate, getActiveFirmwareUpdate, startFirmwareUpdate, completeFirmwareUpdate
+    getFirmwareVersion, createFirmwareUpdate, getActiveFirmwareUpdate, completeFirmwareUpdate
 } = require("../services/firmware.service");
-
-const OTA_PROTOCOL = 1;
-const DEVICE_TIMEOUT_MS = 5000;
+const { OTA_PROTOCOL } = require("../services/ota.service");
 
 function getDownloadUrl(id) {
     let base;
@@ -17,35 +14,20 @@ function getDownloadUrl(id) {
     } catch {
         return null;
     }
-    if (base.protocol !== "http:" || base.username || base.password ||
-        base.pathname !== "/" || base.search || base.hash ||
-        ["localhost", "0.0.0.0", "[::]", "[::1]"].includes(base.hostname) ||
-        base.hostname.startsWith("127.")) {
+    if (base.protocol !== "http:" || base.username || base.password) {
         return null;
     }
     return new URL(`/api/firmware/releases/${id}/download`, base).href;
 }
 
-async function artifactMatches(release) {
+async function artifactHasExpectedSize(release) {
     const filePath = getArtifactPath(release.storage_key);
-    if (!filePath || !/^[0-9a-f]{64}$/.test(release.sha256)) {
+    if (!filePath) {
         return false;
     }
     try {
         const stat = await lstat(filePath);
-        if (!stat.isFile() || stat.size !== release.size_bytes) {
-            return false;
-        }
-        const hash = createHash("sha256");
-        let size = 0;
-        for await (const chunk of createReadStream(filePath)) {
-            size += chunk.length;
-            if (size > release.size_bytes) {
-                return false;
-            }
-            hash.update(chunk);
-        }
-        return size === release.size_bytes && hash.digest("hex") === release.sha256;
+        return stat.isFile() && stat.size === release.size_bytes;
     } catch (error) {
         if (error.code === "ENOENT") {
             return false;
@@ -59,8 +41,8 @@ module.exports = esp32Url => {
 
     router.post("/", async (req, res) => {
         const { firmwareVersionId } = req.body ?? {};
-        if (!isFirmwareVersionId(firmwareVersionId) || Object.keys(req.body).length !== 1) {
-            return res.status(400).json({ error: "Provide a numeric firmwareVersionId as the only JSON field" });
+        if (!isFirmwareVersionId(firmwareVersionId)) {
+            return res.status(400).json({ error: "Provide a positive integer firmwareVersionId" });
         }
 
         let attempt;
@@ -74,40 +56,36 @@ module.exports = esp32Url => {
                 return res.status(409).json({ error: "An OTA attempt is already active for this device", attemptId: active.id });
             }
             if (release.target_chip !== "ESP32-C6" || !isFirmwareVersion(release.version) ||
-                !(await artifactMatches(release))) {
-                return res.status(409).json({ error: "Firmware release is incompatible or its artifact failed verification" });
+                !Number.isInteger(release.size_bytes) || release.size_bytes < 1 ||
+                !/^[0-9a-f]{64}$/.test(release.sha256) ||
+                !(await artifactHasExpectedSize(release))) {
+                return res.status(409).json({ error: "Firmware release is incompatible or its artifact is missing or has the wrong size" });
             }
             const url = getDownloadUrl(release.id);
             if (!url) {
                 return res.status(503).json({ error: "Configure OTA_BACKEND_BASE_URL as an HTTP origin reachable by the ESP32" });
             }
 
-            // Older firmware accepts a bodyless trigger and ignores release parameters.
             let device;
             try {
-                const status = await fetch(`${esp32Url}/api/status`, {
-                    redirect: "error",
-                    signal: AbortSignal.timeout(DEVICE_TIMEOUT_MS)
-                });
-                if (!status.ok) {
-                    throw new Error("Device status request failed");
-                }
-                device = await status.json();
+                device = await getDeviceStatus(esp32Url);
             } catch {
                 return res.status(502).json({ error: "Could not verify ESP32 OTA capability" });
             }
             if (device?.otaProtocol !== OTA_PROTOCOL) {
-                return res.status(409).json({ error: "ESP32 requires USB installation of version-specific OTA firmware" });
+                return res.status(409).json({ error: "Install OTA protocol 2 firmware on the ESP32 over USB" });
+            }
+            if (device.otaReady !== true || !isFirmwareVersion(device.firmwareVersion)) {
+                return res.status(409).json({ error: "ESP32 is not ready for OTA" });
+            }
+            if (device.firmwareVersion === release.version) {
+                return res.status(409).json({ error: "The selected firmware version is already running" });
             }
 
             attempt = await createFirmwareUpdate({
                 firmwareVersionId,
-                previousVersion: isFirmwareVersion(device.firmwareVersion) ? device.firmwareVersion : null
+                previousVersion: device.firmwareVersion
             });
-            // Persist the dispatch boundary first. A lost response must leave the device locked.
-            if (!(await startFirmwareUpdate(attempt.id))) {
-                throw new Error("Could not record OTA dispatch");
-            }
 
             let response;
             let reply;
@@ -133,9 +111,12 @@ module.exports = esp32Url => {
                 if (response.status === 202 && reply.status === "accepted") {
                     return res.status(202).json({ attemptId: attempt.id, firmwareVersionId, status: "in_progress" });
                 }
-                if ([400, 413].includes(response.status) && reply.status === "rejected") {
-                    const reason = response.status === 413 ? "Firmware exceeds ESP32 OTA partition capacity" :
-                        "ESP32 rejected the OTA parameters";
+                if ([400, 413, 503].includes(response.status) && reply.status === "rejected") {
+                    const reason = {
+                        400: "ESP32 rejected the OTA parameters",
+                        413: "Firmware exceeds ESP32 OTA partition capacity",
+                        503: "ESP32 could not persist the OTA attempt"
+                    }[response.status];
                     if (!(await completeFirmwareUpdate(attempt.id, "failed", reason))) {
                         throw new Error("Could not record OTA rejection");
                     }
