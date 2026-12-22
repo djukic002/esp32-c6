@@ -25,24 +25,31 @@ async function getFirmwareVersion(id) {
     return result.rows[0] ?? null;
 }
 
-async function createFirmwareUpdate({ firmwareVersionId, previousVersion, previousBootId, verificationTimeoutMs }) {
+async function createFirmwareUpdate({ firmwareVersionId, previousVersion = null }) {
     const result = await pool.query(
-        `INSERT INTO firmware_updates (
-             firmware_version_id, device_id, previous_version, previous_boot_id,
-             status, requested_at, started_at, verification_deadline_at
-         )
-         VALUES ($1, $2, $3, $4, 'in_progress', statement_timestamp(), statement_timestamp(),
-                 statement_timestamp() + $5::integer * interval '1 millisecond')
+        `INSERT INTO firmware_updates (firmware_version_id, device_id, previous_version)
+         VALUES ($1, $2, $3)
          RETURNING *`,
-        [firmwareVersionId, DEVICE_ID, previousVersion, previousBootId, verificationTimeoutMs]
+        [firmwareVersionId, DEVICE_ID, previousVersion]
     );
     return result.rows[0];
 }
 
-async function getUnresolvedFirmwareUpdate() {
+async function startFirmwareUpdate(id) {
     const result = await pool.query(
-        `${updateHistoryQuery}
-           AND (firmware_updates.status IN ('requested', 'in_progress') OR requires_reconciliation)`,
+        `UPDATE firmware_updates
+         SET status = 'in_progress', started_at = clock_timestamp()
+         WHERE id = $1 AND device_id = $2 AND status = 'requested'
+         RETURNING *`,
+        [id, DEVICE_ID]
+    );
+    return result.rows[0] ?? null;
+}
+
+async function getActiveFirmwareUpdate() {
+    const result = await pool.query(
+        `SELECT id FROM firmware_updates
+         WHERE device_id = $1 AND status IN ('requested', 'in_progress')`,
         [DEVICE_ID]
     );
     return result.rows[0] ?? null;
@@ -55,8 +62,7 @@ async function completeFirmwareUpdate(id, status, errorMessage = null) {
 
     const result = await pool.query(
         `UPDATE firmware_updates
-         SET status = $3, completed_at = clock_timestamp(), error_message = $4,
-             requires_reconciliation = ($3 = 'unknown')
+         SET status = $3, completed_at = clock_timestamp(), error_message = $4
          WHERE id = $1 AND device_id = $2
            AND (status = 'in_progress' OR (status = 'requested' AND $3 <> 'success'))
          RETURNING *`,
@@ -65,28 +71,16 @@ async function completeFirmwareUpdate(id, status, errorMessage = null) {
     return result.rows[0] ?? null;
 }
 
-const updateHistoryQuery = `
-    SELECT firmware_updates.*, firmware_versions.version AS target_version
-    FROM firmware_updates
-    JOIN firmware_versions ON firmware_versions.id = firmware_updates.firmware_version_id
-    WHERE firmware_updates.device_id = $1
-`;
-
 async function listFirmwareUpdates() {
     const result = await pool.query(
-        `${updateHistoryQuery}
+        `SELECT firmware_updates.*, firmware_versions.version AS target_version
+         FROM firmware_updates
+         JOIN firmware_versions ON firmware_versions.id = firmware_updates.firmware_version_id
+         WHERE firmware_updates.device_id = $1
          ORDER BY firmware_updates.requested_at DESC, firmware_updates.id DESC`,
         [DEVICE_ID]
     );
     return result.rows;
-}
-
-async function getFirmwareUpdate(id) {
-    const result = await pool.query(
-        `${updateHistoryQuery} AND firmware_updates.id = $2`,
-        [DEVICE_ID, id]
-    );
-    return result.rows[0] ?? null;
 }
 
 module.exports = {
@@ -94,8 +88,8 @@ module.exports = {
     listFirmwareVersions,
     getFirmwareVersion,
     createFirmwareUpdate,
-    getUnresolvedFirmwareUpdate,
+    getActiveFirmwareUpdate,
+    startFirmwareUpdate,
     completeFirmwareUpdate,
-    listFirmwareUpdates,
-    getFirmwareUpdate
+    listFirmwareUpdates
 };
