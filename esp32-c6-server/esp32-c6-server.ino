@@ -8,7 +8,7 @@
 #include "ota.h"
 #include "secrets.h"
 
-#define FIRMWARE_VERSION "1.1.0"
+#define FIRMWARE_VERSION "1.1.2"
 
 constexpr int OTA_PROTOCOL = 2;
 constexpr size_t MAX_VERSION_LENGTH = 128;

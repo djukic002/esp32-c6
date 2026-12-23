@@ -35,16 +35,30 @@
           </div>
         </dl>
         <div aria-live="polite">
+          <mat-divider class="update-divider"
+            *ngIf="sendingUpdate || activeAttemptId !== undefined || lastCompletedAttempt || historyError || updateError">
+          </mat-divider>
           <p *ngIf="sendingUpdate">Sending update request…</p>
-          <p *ngIf="activeAttemptId !== undefined">
-            Attempt #{{ activeAttemptId }}<ng-container *ngIf="activeAttempt as attempt"> · {{ attempt.target_version }}</ng-container>
-            <span class="status in_progress">In progress</span>
-          </p>
-          <p *ngIf="lastCompletedAttempt as attempt">
-            Last completed attempt #{{ attempt.id }} · {{ attempt.target_version }}
-            <span class="status" [ngClass]="attempt.status">{{ statusLabels[attempt.status] }}</span>
-            <span *ngIf="attempt.status === 'unknown'"> The outcome could not be confirmed.</span>
-          </p>
+          <ng-container *ngIf="activeAttemptId !== undefined; else lastUpdate">
+            <h2 class="update-title">Current update</h2>
+            <p class="update-details">
+              <strong>{{ activeAttempt?.target_version ?? 'Waiting for target version…' }}</strong>
+              <span class="status in_progress">In progress</span>
+            </p>
+          </ng-container>
+          <ng-template #lastUpdate>
+            <ng-container *ngIf="lastCompletedAttempt as attempt">
+              <h2 class="update-title">Last update</h2>
+              <p class="update-details">
+                <strong>{{ attempt.previous_version ?? '—' }} → {{ attempt.target_version }}</strong>
+                <span class="status" [ngClass]="attempt.status">{{ statusLabels[attempt.status] }}</span>
+                <time class="muted" *ngIf="attempt.completed_at as completedAt" [attr.datetime]="completedAt">
+                  {{ completedAt | date:'dd.MM.yyyy HH:mm:ss' }}
+                </time>
+              </p>
+              <p *ngIf="attempt.status === 'unknown'">The outcome could not be confirmed.</p>
+            </ng-container>
+          </ng-template>
           <p *ngIf="historyError" class="error">{{ historyError }} Installation is unavailable until history can be checked.</p>
           <p *ngIf="updateError" class="error">{{ updateError }}</p>
         </div>
@@ -64,20 +78,40 @@
         <p *ngIf="uploadMessage" role="status">{{ uploadMessage }}</p>
         <p *ngIf="uploadError" class="error" role="alert">{{ uploadError }}</p>
         <div id="firmware-upload" [hidden]="!showUpload">
-          <form (ngSubmit)="uploadFirmware(fileInput)">
-            <label for="firmware-version">Firmware version</label>
-            <input id="firmware-version" name="version" type="text" placeholder="1.1.1"
-              required [(ngModel)]="version" [disabled]="uploading">
+          <form class="upload-form" (ngSubmit)="uploadFirmware(fileInput)">
+            <mat-form-field appearance="outline" subscriptSizing="dynamic">
+              <mat-label>Firmware version</mat-label>
+              <input matInput id="firmware-version" name="version" type="text" placeholder="1.1.1"
+                required [(ngModel)]="version" [disabled]="uploading">
+            </mat-form-field>
 
-            <label for="firmware-file">Firmware binary (.bin file)</label>
-            <input id="firmware-file" #fileInput type="file" accept=".bin" required
-              (change)="selectFile(fileInput)" [disabled]="uploading">
+            <div class="file-picker">
+              <input id="firmware-file" #fileInput type="file" accept=".bin" hidden
+                (change)="selectFile(fileInput)" [disabled]="uploading">
+              <button #chooseFile mat-stroked-button type="button" (click)="fileInput.click()" [disabled]="uploading">
+                <mat-icon>attach_file</mat-icon>
+                Choose .bin file
+              </button>
+              <div *ngIf="firmwareFile as file" class="selected-file">
+                <span class="file-name">
+                  {{ file.name }} <small class="muted">({{ file.size / 1024 | number:'1.0-2' }} KiB)</small>
+                </span>
+                <button mat-icon-button type="button" aria-label="Remove selected file"
+                  (click)="clearFile(fileInput); chooseFile.focus()" [disabled]="uploading">
+                  <mat-icon>close</mat-icon>
+                </button>
+              </div>
+            </div>
 
-            <label for="firmware-notes">Release notes (optional)</label>
-            <textarea id="firmware-notes" name="releaseNotes" rows="3"
-              [(ngModel)]="releaseNotes" [disabled]="uploading"></textarea>
+            <mat-form-field appearance="outline" subscriptSizing="dynamic">
+              <mat-label>Release notes (optional)</mat-label>
+              <textarea matInput id="firmware-notes" name="releaseNotes" rows="3"
+                [(ngModel)]="releaseNotes" [disabled]="uploading"></textarea>
+            </mat-form-field>
 
-            <button mat-raised-button color="primary" type="submit" [disabled]="uploading || loadingReleases">
+            <button mat-raised-button color="primary" class="upload-submit" type="submit"
+              [disabled]="uploading || loadingReleases">
+              <mat-icon>upload</mat-icon>
               Upload Firmware
             </button>
           </form>

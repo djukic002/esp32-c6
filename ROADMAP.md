@@ -11,11 +11,11 @@
 
 ## Hardware verification
 
-- A successful OTA update from 1.0.0 to 1.1.0 was confirmed on a physical ESP32-C6 through Postman. Angular OTA, failure, and timeout scenarios still require hardware verification.
+- Successful OTA updates were confirmed on a physical ESP32-C6 from 1.0.0 to 1.1.0 through Postman and from 1.1.0 to 1.1.1 through Angular. Failure and timeout scenarios still require hardware verification.
 
 ## Planned improvements
 
-1. Verify the Angular OTA workflow on the target board and exercise timeout, final NVS write failure, corrupt or interrupted downloads, power loss, and partition recovery.
+1. On the target board, exercise timeout, final NVS write failure, corrupt or interrupted downloads, power loss, and partition recovery.
 2. Compare backend-triggered pull, device polling, and direct upload on the target hardware. Measure update time, service interruption, and recovery. Discuss the results before changing the delivery mechanism.
 3. Evaluate access control, artifact signing, credential provisioning, and release retention for any deployment beyond the prototype.
 

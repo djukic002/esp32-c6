@@ -1,5 +1,6 @@
 import { NgModule } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
+import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { FormsModule } from '@angular/forms';
 import { HttpClientModule } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
@@ -8,6 +9,7 @@ import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatDividerModule } from '@angular/material/divider';
+import { MatInputModule } from '@angular/material/input';
 
 import { AppRoutingModule } from './app-routing.module';
 
@@ -34,6 +36,7 @@ import { NgChartsModule } from 'ng2-charts';
 
   imports: [
     BrowserModule,
+    NoopAnimationsModule,
     CommonModule,
     AppRoutingModule,
     FormsModule,
@@ -43,6 +46,7 @@ import { NgChartsModule } from 'ng2-charts';
     MatButtonModule,
     MatIconModule,
     MatDividerModule,
+    MatInputModule,
     NgChartsModule
   ],
 

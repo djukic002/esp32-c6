@@ -106,6 +106,11 @@ export class FirmwareManagementComponent implements OnInit, OnDestroy {
     this.uploadMessage = '';
   }
 
+  clearFile(input: HTMLInputElement): void {
+    this.firmwareFile = undefined;
+    input.value = '';
+  }
+
   uploadFirmware(input: HTMLInputElement): void {
     if (this.uploading || this.loadingReleases) return;
 
@@ -129,8 +134,7 @@ export class FirmwareManagementComponent implements OnInit, OnDestroy {
         this.uploadMessage = `Firmware ${release.version} uploaded.`;
         this.version = '';
         this.releaseNotes = '';
-        this.firmwareFile = undefined;
-        input.value = '';
+        this.clearFile(input);
         this.loadReleases();
       },
       error: (error: HttpErrorResponse) => {
