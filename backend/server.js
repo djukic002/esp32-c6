@@ -79,10 +79,10 @@ async function collectSensorData(sensor) {
     }
 }
 
-const SENSOR_INTERVAL = 60 * 1000;
+const DEVICE_POLL_INTERVAL = 30 * 1000;
 
 pollDevice();
-setInterval(pollDevice, SENSOR_INTERVAL);
+setInterval(pollDevice, DEVICE_POLL_INTERVAL);
 
 app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);

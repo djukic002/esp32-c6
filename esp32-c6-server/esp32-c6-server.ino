@@ -360,7 +360,8 @@ void handleUpdate() {
   sendOtaResponse(202, attemptId, "accepted");
   const bool flashed = updateFirmware(request);
   strcpy(attempt.outcome, flashed ? "success" : "failed");
-  if (saveOtaAttempt(attempt) && flashed) {
+  saveOtaAttempt(attempt);
+  if (flashed) {
     Serial.println("[OTA] Image verified and activated. Restarting");
     delay(100);
     ESP.restart();

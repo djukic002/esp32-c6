@@ -5,8 +5,11 @@ const {
 const OTA_PROTOCOL = 2;
 
 async function reconcileFirmwareUpdate(device) {
+    await processOtaOutcome(device);
     await expireFirmwareUpdates();
+}
 
+async function processOtaOutcome(device) {
     const ota = device?.ota;
     if (device?.otaProtocol !== OTA_PROTOCOL || !ota ||
         (ota.outcome !== "success" && ota.outcome !== "failed")) {
