@@ -18,6 +18,7 @@ import { RgbControlComponent } from './components/rgb-control/rgb-control.compon
 import { LastCommandComponent } from './components/last-command/last-command.component';
 import { HistoryComponent } from './components/history/history.component';
 import { DashboardComponent } from './components/dashboard/dashboard.component';
+import { FirmwareManagementComponent } from './components/firmware-management/firmware-management.component';
 import { NgChartsModule } from 'ng2-charts';
 
 @NgModule({
@@ -27,7 +28,8 @@ import { NgChartsModule } from 'ng2-charts';
     RgbControlComponent,
     LastCommandComponent,
     HistoryComponent,
-    DashboardComponent
+    DashboardComponent,
+    FirmwareManagementComponent
   ],
 
   imports: [

@@ -1,0 +1,161 @@
+<div class="firmware">
+  <header class="page-header">
+    <div>
+      <h1>Firmware Management</h1>
+      <p>Upload firmware, install releases on the ESP32, and track update results.</p>
+    </div>
+    <button mat-stroked-button type="button" (click)="refresh()">
+      <mat-icon>refresh</mat-icon>
+      Refresh
+    </button>
+  </header>
+
+  <div class="cards">
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Device Firmware</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <dl class="device-details">
+          <div>
+            <dt>Running version</dt>
+            <dd>{{ runningVersion ?? 'Unavailable' }}</dd>
+          </div>
+          <div>
+            <dt>Availability</dt>
+            <dd>{{ deviceStatus === undefined ? 'Checking…' : (deviceStatus?.online ? 'Online' : 'Offline') }}</dd>
+          </div>
+          <div>
+            <dt>OTA readiness</dt>
+            <dd>
+              {{ deviceStatus?.online
+                ? (otaReady ? 'Ready' : (supportsOta ? 'Not ready' : 'Protocol 2 required'))
+                : 'Unavailable' }}
+            </dd>
+          </div>
+        </dl>
+        <div aria-live="polite">
+          <p *ngIf="sendingUpdate">Sending update request…</p>
+          <p *ngIf="activeAttemptId !== undefined">
+            Attempt #{{ activeAttemptId }}<ng-container *ngIf="activeAttempt as attempt"> · {{ attempt.target_version }}</ng-container>
+            <span class="status in_progress">In progress</span>
+          </p>
+          <p *ngIf="lastCompletedAttempt as attempt">
+            Last completed attempt #{{ attempt.id }} · {{ attempt.target_version }}
+            <span class="status" [ngClass]="attempt.status">{{ statusLabels[attempt.status] }}</span>
+            <span *ngIf="attempt.status === 'unknown'"> The outcome could not be confirmed.</span>
+          </p>
+          <p *ngIf="historyError" class="error">{{ historyError }} Installation is unavailable until history can be checked.</p>
+          <p *ngIf="updateError" class="error">{{ updateError }}</p>
+        </div>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Upload Firmware</mat-card-title>
+        <button mat-icon-button type="button" class="toggle" aria-label="Toggle Upload Firmware"
+          aria-controls="firmware-upload" [attr.aria-expanded]="showUpload" (click)="toggleUpload()">
+          <mat-icon>{{ showUpload ? 'expand_less' : 'expand_more' }}</mat-icon>
+        </button>
+      </mat-card-header>
+      <mat-card-content>
+        <p *ngIf="uploading" aria-live="polite">Uploading firmware…</p>
+        <p *ngIf="uploadMessage" role="status">{{ uploadMessage }}</p>
+        <p *ngIf="uploadError" class="error" role="alert">{{ uploadError }}</p>
+        <div id="firmware-upload" [hidden]="!showUpload">
+          <form (ngSubmit)="uploadFirmware(fileInput)">
+            <label for="firmware-version">Firmware version</label>
+            <input id="firmware-version" name="version" type="text" placeholder="1.1.1"
+              required [(ngModel)]="version" [disabled]="uploading">
+
+            <label for="firmware-file">Firmware binary (.bin file)</label>
+            <input id="firmware-file" #fileInput type="file" accept=".bin" required
+              (change)="selectFile(fileInput)" [disabled]="uploading">
+
+            <label for="firmware-notes">Release notes (optional)</label>
+            <textarea id="firmware-notes" name="releaseNotes" rows="3"
+              [(ngModel)]="releaseNotes" [disabled]="uploading"></textarea>
+
+            <button mat-raised-button color="primary" type="submit" [disabled]="uploading || loadingReleases">
+              Upload Firmware
+            </button>
+          </form>
+        </div>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Available Releases <span *ngIf="releases">({{ releases.length }})</span></mat-card-title>
+        <button mat-icon-button type="button" class="toggle" aria-label="Toggle Available Releases"
+          [attr.aria-expanded]="showReleases" (click)="toggleReleases()">
+          <mat-icon>{{ showReleases ? 'expand_less' : 'expand_more' }}</mat-icon>
+        </button>
+      </mat-card-header>
+      <mat-card-content *ngIf="showReleases">
+        <p *ngIf="!releases && loadingReleases">Loading releases…</p>
+        <p *ngIf="releaseError" class="error">{{ releaseError }}</p>
+        <p *ngIf="releases?.length === 0">No firmware releases yet.</p>
+        <p *ngIf="releases?.length" class="muted">Choose a release that supports OTA protocol 2.</p>
+        <div *ngIf="releases?.length" class="table-container" tabindex="0" role="region" aria-label="Available releases table">
+          <table>
+            <thead>
+              <tr><th>Version</th><th>File size</th><th>Release notes</th><th>Created at</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let release of releases">
+                <td>{{ release.version }}</td>
+                <td>{{ release.size_bytes / 1024 | number:'1.0-2' }} KiB</td>
+                <td class="notes">{{ release.description || '—' }}</td>
+                <td>{{ release.created_at | date:'dd.MM.yyyy HH:mm:ss' }}</td>
+                <td>
+                  <span *ngIf="release.version === runningVersion; else installButton" class="status success">Installed</span>
+                  <ng-template #installButton>
+                    <button mat-stroked-button type="button" [disabled]="!canInstall(release)" (click)="install(release)">
+                      Install
+                    </button>
+                  </ng-template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Update History <span *ngIf="updates">({{ updates.length }})</span></mat-card-title>
+        <button mat-icon-button type="button" class="toggle" aria-label="Toggle Update History"
+          [attr.aria-expanded]="showHistory" (click)="toggleHistory()">
+          <mat-icon>{{ showHistory ? 'expand_less' : 'expand_more' }}</mat-icon>
+        </button>
+      </mat-card-header>
+      <mat-card-content *ngIf="showHistory">
+        <p *ngIf="!updates && loadingHistory">Loading update history…</p>
+        <p *ngIf="updates?.length === 0">No update attempts yet.</p>
+        <div *ngIf="updates?.length" class="table-container" tabindex="0" role="region" aria-label="Update history table">
+          <table>
+            <thead>
+              <tr>
+                <th>Previous version</th><th>Target version</th><th>Status</th>
+                <th>Started at</th><th>Completed at</th><th>Error message</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let attempt of updates">
+                <td>{{ attempt.previous_version ?? '—' }}</td>
+                <td>{{ attempt.target_version }}</td>
+                <td><span class="status" [ngClass]="attempt.status">{{ statusLabels[attempt.status] }}</span></td>
+                <td>{{ (attempt.started_at | date:'dd.MM.yyyy HH:mm:ss') ?? '—' }}</td>
+                <td>{{ (attempt.completed_at | date:'dd.MM.yyyy HH:mm:ss') ?? '—' }}</td>
+                <td class="notes">{{ attempt.error_message ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+  </div>
+</div>

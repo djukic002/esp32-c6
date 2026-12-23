@@ -4,7 +4,7 @@ Master’s thesis project at the Faculty of Technical Sciences, University of No
 
 - **Device** — ESP32-C6 with Arduino C/C++, an I²C BME280, and an onboard RGB LED.
 - **Backend** — Node.js and Express REST API with PostgreSQL for sensor history and firmware metadata.
-- **Frontend** — Angular dashboard for device status, RGB control, and sensor history.
+- **Frontend** — Angular dashboard for device status, RGB control, sensor history, and firmware management.
 
 ## Arduino IDE
 
@@ -96,6 +96,8 @@ Open the dashboard at `http://localhost:4200`. The frontend uses `http://localho
 | `POST /api/update` | Request installation of a catalog release by numeric `firmwareVersionId` |
 
 ## Firmware catalog and OTA
+
+Open **Firmware** in the Angular navigation to upload a release, check which version is running, and install a catalog release. The device card shows active attempts even when **Update History** is collapsed.
 
 For the catalog, export a standalone ESP32-C6 application binary from Arduino IDE. Send it as the multipart field `firmware` with a semantic `version` such as `1.0.0` and optional `releaseNotes`. The backend stores each release separately and records its metadata in PostgreSQL. The default upload limit is **1,966,080 bytes** per Minimal SPIFFS OTA slot. Set `FIRMWARE_MAX_BYTES` in `backend/.env` if the deployed partition size differs. [Arduino partition definition](https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/partitions/min_spiffs.csv)
 
